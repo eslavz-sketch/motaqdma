@@ -1,0 +1,541 @@
+
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <title>لوحة المعاملات — سحابي</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+  <script src="https://unpkg.com/@supabase/supabase-js@2"></script>
+  <style>
+    :root{--primary:#3949ab;--secondary:#00bcd4;--danger:#e53935;--muted:#6c757d;--bg:#f4f6f9;--card:#ffffff;--success:#43a047;--warning:#fb8c00;--darkBlue:#003366;--darkBlueHover:#002244;}
+    *{box-sizing:border-box}
+    body{font-family:Tahoma, Arial, sans-serif;background:var(--bg);margin:0;color:#222}
+    header{background:linear-gradient(135deg,var(--primary),#5c6bc0);color:#fff;padding:16px 20px;display:flex;align-items:center;justify-content:space-between}
+    header h1{margin:0;font-size:20px}
+    header .user{opacity:.95;font-size:14px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;}
+    header .btn{background:#ef5350;border:none;color:#fff;padding:8px 12px;border-radius:10px;cursor:pointer}
+    header .btn:hover{background:#d32f2f}
+    .container{max-width:1120px;margin:20px auto;padding:0 16px}
+    .card{background:var(--card);border-radius:14px;box-shadow:0 6px 20px rgba(0,0,0,.06);padding:16px;margin-bottom:16px}
+    .toolbar{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;align-items:center}
+    .toolbar input[type="text"], .toolbar select, .toolbar input[type="date"]{padding:10px;border:1px solid #ddd;border-radius:10px;min-width:120px}
+    .toolbar .btn{padding:10px 12px;border:none;border-radius:10px;cursor:pointer}
+    .btn-primary{background:var(--secondary);color:#fff}
+    table{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden}
+    th,td{padding:10px;border-bottom:1px solid #eee;text-align:center}
+    th{background:#222;color:#fff;font-weight:600}
+    tr:nth-child(even){background:#fafafa}
+    .pill{display:inline-block;padding:4px 10px;border-radius:999px;font-size:12px;color:#fff}
+    .st-new{background:var(--primary)} .st-review{background:var(--warning)} .st-paid{background:var(--success)}
+    .who{font-size:12px;color:#666}
+    .modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:50;padding:20px}
+    .modal .content{max-width:760px;margin:40px auto;background:#fff;border-radius:14px;box-shadow:0 10px 26px rgba(0,0,0,.2);overflow:hidden}
+    .modal .head{background:linear-gradient(135deg,var(--primary),#5c6bc0);color:#fff;padding:16px}
+    .modal .body{padding:16px}
+    .row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+    .comments{max-height:260px;overflow:auto;border:1px solid #eee;border-radius:10px;padding:10px;background:#fafafa}
+    .comment{border-bottom:1px solid #eee;padding:6px 4px}
+    .comment:last-child{border-bottom:none}
+    .btn-warning{background:var(--warning);color:#fff;border:none;border-radius:10px;padding:9px 12px;cursor:pointer}
+    .btn-success{background:var(--success);color:#fff;border:none;border-radius:10px;padding:9px 12px;cursor:pointer}
+    .btn-outline{background:#fff;border:1px solid #ddd;border-radius:10px;padding:9px 12px;cursor:pointer}
+  </style>
+  <script>
+    const SUPABASE_URL = "https://dmezodclbwdwhqwlkhjo.supabase.co";
+    const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRtZXpvZGNsYndkd2hxd2xraGpvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTU2MTM4NzYsImV4cCI6MjA3MTE4OTg3Nn0.ejW-vONJsm8oeO6Q361UTHgs0bBjZGen_ARr6xvLD1I";
+    const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    let profile = null; // {username, role}
+    let userId = null;
+    let tasks = []; // سنخزن النسخة القادمة من السيرفر هنا
+
+    async function requireLogin(){
+      const { data } = await supabase.auth.getSession();
+      if(!data.session){ window.location.href = 'login_cloud.html'; return false; }
+      userId = data.session.user.id;
+      const { data: prof } = await supabase.from('profiles').select('username, role').eq('user_id', userId).single();
+      profile = prof || {username: data.session.user.email, role:'employee'};
+      document.getElementById('userBadge').innerText = `المستخدم: ${profile.username} — الدور: ${profile.role}`;
+      return true;
+    }
+
+    function refreshAddCard(){
+      document.getElementById("addCard").style.display = (profile.role === "employee") ? "block" : "none";
+    }
+
+    async function loadTasks(){
+      // فلترة حسب الدور
+      let q = supabase.from('tasks').select(`
+        id, name, employee_id, deadline, status, assigned_to, priority, amount, file_url, created_at,
+        profiles:employee_id (username, role)
+      `).order('created_at', { ascending: false });
+
+      if (profile.role === 'employee') q = q.eq('employee_id', userId);
+      else if (profile.role === 'finance') q = q.eq('assigned_to', 'finance');
+
+      const { data, error } = await q;
+      if(error){ alert('خطأ في جلب المعاملات'); return; }
+
+      // طابق الشكل القديم للعرض
+      tasks = (data||[]).map(t => ({
+        id: t.id,
+        name: t.name,
+        employee: t.profiles?.username || '—',
+        deadline: t.deadline,
+        status: t.status,
+        assignedTo: t.assigned_to,
+        priority: t.priority,
+        amount: t.amount,
+        file_url: t.file_url
+      }));
+      renderTasks();
+    }
+
+    function withinDateRange(t, from, to){
+      if(!from && !to) return true;
+      const d = t.deadline ? new Date(t.deadline) : null;
+      if(from && (!d || d < new Date(from))) return false;
+      if(to   && (!d || d > new Date(to)))   return false;
+      return true;
+    }
+
+    function populateEmployeeFilter(list){
+      const sel = document.getElementById("filterEmployee");
+      const current = sel.value;
+      const names = Array.from(new Set(list.map(t => t.employee).filter(Boolean))).sort();
+      sel.innerHTML = `<option value="">كل الموظفين</option>` + names.map(n=>`<option value="${n}">${n}</option>`).join("");
+      if(current) sel.value = current;
+    }
+
+    function renderTasks(){
+      const tb = document.getElementById("taskTable");
+      tb.innerHTML = "";
+      const search = (document.getElementById("searchInput").value || "").toLowerCase();
+      const fStatus = document.getElementById("filterStatus").value;
+      const fAssignee = document.getElementById("filterAssignee").value;
+      const fEmployee = document.getElementById("filterEmployee").value;
+      const fFrom = document.getElementById("filterFrom").value;
+      const fTo   = document.getElementById("filterTo").value;
+
+      // نطاق العرض
+      const scoped = tasks.filter(t => {
+        if(profile.role === "employee") return true;
+        if(profile.role === "finance")  return t.assignedTo === "finance";
+        return true; // manager/admin
+      });
+
+      populateEmployeeFilter(scoped);
+
+      const visible = scoped.filter(t => {
+        const okS = fStatus ? t.status === fStatus : true;
+        const okA = fAssignee ? t.assignedTo === fAssignee : true;
+        const okE = fEmployee ? t.employee === fEmployee : true;
+        const okQ = search ? (t.name.toLowerCase().includes(search) || (t.employee||"").toLowerCase().includes(search)) : true;
+        const okD = withinDateRange(t, fFrom, fTo);
+        return okS && okA && okE && okQ && okD;
+      });
+
+      visible.forEach((t, idx) => {
+        const pillClass = t.status === "جديدة" ? "st-new" : (t.status === "تحت المراجعة" ? "st-review" : "st-paid");
+        const fileCell = t.file_url ? `<a href="${t.file_url}" target="_blank">عرض</a>` : "—";
+        const stageTxt = (t.assignedTo === "manager") ? "عند المدير" : "عند المالية";
+
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td><a class="task-link" href="#" onclick="openModal('${t.id}')">${t.name}</a></td>
+          <td>${t.employee} <div class="who">${stageTxt}</div></td>
+          <td>${stageTxt}</td>
+          <td><span class="pill ${pillClass}">${t.status}</span></td>
+          <td>${t.deadline || "—"}</td>
+          <td>${fileCell}</td>
+          <td>
+            <button class="btn-outline" onclick="openModal('${t.id}')">فتح</button>
+          </td>
+        `;
+        tb.appendChild(tr);
+      });
+    }
+
+    // فتح تفاصيل
+    let currentTaskId = null;
+    async function openModal(taskId){
+      currentTaskId = taskId;
+      const t = tasks.find(x=>x.id===taskId);
+      document.getElementById("modalTaskTitle").innerText = t?.name || "—";
+      document.getElementById("modalEmployee").innerText = t?.employee || "—";
+      document.getElementById("modalDeadline").innerText = t?.deadline || "—";
+      const statusEl = document.getElementById("modalStatus");
+      statusEl.innerText = t?.status || "—";
+      statusEl.className = "pill " + (t?.status === "جديدة" ? "st-new" : (t?.status === "تحت المراجعة" ? "st-review" : "st-paid"));
+      document.getElementById("modalStage").innerText = (t?.assignedTo === "manager") ? "عند المدير" : "عند المالية";
+      document.getElementById("modalAmount").innerText = (t?.amount!=null ? t.amount+" ر.س" : "—");
+      document.getElementById("modalPriority").innerText = t?.priority === "high" ? "عالية" : "عادية";
+      document.getElementById("modalFile").innerHTML = t?.file_url ? `<a href="${t.file_url}" target="_blank">فتح المرفق</a>` : "—";
+
+      // أزرار حسب الدور
+      document.getElementById("btnToggleEdit").style.display = (profile.role==='employee' && t && t.assignedTo==='manager') ? "inline-block" : "none";
+      document.getElementById("btnForward").style.display = ((profile.role==='manager' || profile.role==='admin') && t && t.assignedTo==='manager') ? "inline-block" : "none";
+      document.getElementById("financeActions").style.display = (profile.role==='finance' || profile.role==='admin') ? "flex" : "none";
+
+      // حمّل التعليقات
+      await loadComments(taskId);
+
+      document.getElementById("taskModal").style.display = "block";
+    }
+    function closeModal(){ document.getElementById("taskModal").style.display = "none"; currentTaskId=null; document.getElementById("modalCommentInput").value=""; document.getElementById("modalCommentFile").value=""; document.getElementById("editBox").style.display="none"; }
+
+    async function loadComments(taskId){
+      const { data, error } = await supabase.from('comments')
+        .select(`id, text, file_url, created_at, profiles:user_id (username, role)`)
+        .eq('task_id', taskId).order('created_at',{ascending:true});
+      const list = data || [];
+      const box = document.getElementById("modalComments");
+      if(!list.length){ box.innerHTML = "<div class='muted'>لا توجد ردود بعد</div>"; return; }
+      box.innerHTML = list.map(c => {
+        const fileHtml = c.file_url ? ` — <a href="${c.file_url}" target="_blank">مرفق</a>` : "";
+        return `<div class="comment"><strong>${c.profiles?.username||'—'}</strong> <span class="who">(${c.profiles?.role||'—'})</span> — <span class="muted">${new Date(c.created_at).toLocaleString('ar-EG')}</span><br>${(c.text||'')}${fileHtml}</div>`;
+      }).join("");
+    }
+
+    async function saveComment(){
+      const text = (document.getElementById("modalCommentInput").value || "").trim();
+      const fileInput = document.getElementById("modalCommentFile");
+      if(!text && !fileInput.files.length) return;
+
+      let file_url = null;
+      if(fileInput.files.length){
+        const f = fileInput.files[0];
+        const path = `comments/${crypto.randomUUID()}_${f.name}`;
+        const up = await supabase.storage.from('attachments').upload(path, f);
+        if(!up.error){
+          const pub = await supabase.storage.from('attachments').getPublicUrl(path);
+          file_url = pub.data.publicUrl;
+        }
+      }
+      await supabase.from('comments').insert({ task_id: currentTaskId, user_id: userId, text: text || (file_url ? "مرفق بدون نص" : ""), file_url });
+      document.getElementById("modalCommentInput").value=""; document.getElementById("modalCommentFile").value="";
+      await loadComments(currentTaskId);
+    }
+
+    // إضافة معاملة (الموظف)
+    async function addTask(){
+      if(profile.role!=='employee'){ alert('غير مسموح'); return; }
+      const name = document.getElementById("taskName").value.trim();
+      const deadline = document.getElementById("taskDeadline").value;
+      const priority = document.getElementById("taskPriority").value;
+      const amount = document.getElementById("taskAmount").value || null;
+      const file = document.getElementById("taskFile").files[0];
+
+      if(!name) return alert("يرجى إدخال اسم المعاملة");
+
+      let file_url = null;
+      if(file){
+        const path = `tasks/${crypto.randomUUID()}_${file.name}`;
+        const up = await supabase.storage.from('attachments').upload(path, file);
+        if(!up.error){
+          const pub = await supabase.storage.from('attachments').getPublicUrl(path);
+          file_url = pub.data.publicUrl;
+        }
+      }
+
+      const { error } = await supabase.from('tasks').insert({
+        name, employee_id: userId, deadline, priority, amount, status:'جديدة', assigned_to:'manager', file_url
+      });
+      if(error){ alert('تعذّر إضافة المعاملة'); return; }
+      clearAddForm(); await loadTasks();
+    }
+    function clearAddForm(){ document.getElementById("taskName").value=""; document.getElementById("taskDeadline").value=""; document.getElementById("taskPriority").value="normal"; document.getElementById("taskAmount").value=""; document.getElementById("taskFile").value=""; }
+
+    // تعديل بيانات المعاملة (الموظف قبل التحويل)
+    function toggleEdit(){
+      const t = tasks.find(x=>x.id===currentTaskId);
+      document.getElementById("editName").value = t?.name || "";
+      document.getElementById("editDeadline").value = t?.deadline || "";
+      document.getElementById("editPriority").value = t?.priority || "normal";
+      document.getElementById("editAmount").value = (t?.amount!=null ? t.amount : "");
+      document.getElementById("editBox").style.display = "block";
+    }
+    async function saveEdit(){
+      const t = tasks.find(x=>x.id===currentTaskId);
+      if(!(profile.role==='employee' && t && t.assignedTo==='manager')){ alert('غير مسموح'); return; }
+      const name = document.getElementById("editName").value.trim() || t.name;
+      const deadline = document.getElementById("editDeadline").value || null;
+      const priority = document.getElementById("editPriority").value || t.priority;
+      const amt = document.getElementById("editAmount").value;
+      const amount = amt!=="" ? Number(amt) : null;
+
+      let file_url = t.file_url;
+      const fileInput = document.getElementById("editFile");
+      if(fileInput.files.length){
+        const f = fileInput.files[0];
+        const path = `tasks/${crypto.randomUUID()}_${f.name}`;
+        const up = await supabase.storage.from('attachments').upload(path, f);
+        if(!up.error){
+          const pub = await supabase.storage.from('attachments').getPublicUrl(path);
+          file_url = pub.data.publicUrl;
+        }
+      }
+
+      const { error } = await supabase.from('tasks').update({ name, deadline, priority, amount, file_url }).eq('id', currentTaskId);
+      if(error){ alert('تعذّر التعديل'); return; }
+      document.getElementById("editBox").style.display="none";
+      await loadTasks(); await openModal(currentTaskId);
+    }
+
+    // تحويل إلى المالية (مدير/أدمن)
+    async function forwardToFinance(){
+      const t = tasks.find(x=>x.id===currentTaskId);
+      if(!((profile.role==='manager' || profile.role==='admin') && t && t.assignedTo==='manager')) return;
+      await supabase.from('tasks').update({ assigned_to:'finance' }).eq('id', currentTaskId);
+      await supabase.from('comments').insert({ task_id: currentTaskId, user_id: userId, text: 'تم تحويل المعاملة إلى الإدارة المالية.' });
+      await loadTasks(); await openModal(currentTaskId);
+    }
+
+    // تحديث حالة المالية
+    async function updateFinanceStatus(newStatus){
+      const t = tasks.find(x=>x.id===currentTaskId);
+      if(!(profile.role==='finance' || profile.role==='admin')) return;
+      await supabase.from('tasks').update({ status: newStatus }).eq('id', currentTaskId);
+      await supabase.from('comments').insert({ task_id: currentTaskId, user_id: userId, text: `تحديث الحالة إلى: ${newStatus}.` });
+      await loadTasks(); await openModal(currentTaskId);
+    }
+
+    // خروج
+    async function logout(){ await supabase.auth.signOut(); window.location.href = 'login_cloud.html'; }
+
+    // تصدير PDF (نفس منطق النسخة القديمة)
+    async function exportAllToPDF(){
+      const area = document.getElementById('pdfArea');
+      area.innerHTML = `
+        <div style="text-align:center;margin-bottom:10px">
+          <h2>📋 تقرير المعاملات</h2>
+          <div>المستخدم: ${profile.username} — الدور: ${profile.role}</div>
+          <div>التاريخ: ${new Date().toLocaleString("ar-EG")}</div>
+        </div>
+        <table dir="rtl" style="width:100%;border-collapse:collapse" border="1">
+          <thead>
+            <tr style="background:#eee">
+              <th>المعاملة</th><th>المنشئ</th><th>المرحلة</th><th>الحالة</th><th>الاستحقاق</th><th>الأولوية</th><th>المبلغ</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${tasks.map(t=>{
+              const stage = t.assignedTo==='manager'?'عند المدير':'عند المالية';
+              return `<tr>
+                <td>${t.name||""}</td>
+                <td>${t.employee||""}</td>
+                <td>${stage}</td>
+                <td>${t.status}</td>
+                <td>${t.deadline||"—"}</td>
+                <td>${t.priority==='high'?'عالية':'عادية'}</td>
+                <td>${t.amount!=null ? (t.amount+' ر.س') : '—'}</td>
+              </tr>`;
+            }).join("")}
+          </tbody>
+        </table>`;
+      await htmlToPDF(area, `report_all_${Date.now()}.pdf`);
+    }
+    async function exportSingleToPDF(){
+      const t = tasks.find(x=>x.id===currentTaskId);
+      const area = document.getElementById('pdfArea');
+      const stage = t.assignedTo==='manager' ? 'عند المدير' : 'عند المالية';
+      area.innerHTML = `
+        <div style="text-align:center;margin-bottom:10px">
+          <h2>📝 تفاصيل المعاملة</h2>
+          <div>المستخدم: ${profile.username} — الدور: ${profile.role}</div>
+          <div>التاريخ: ${new Date().toLocaleString("ar-EG")}</div>
+        </div>
+        <div dir="rtl">
+          <p><b>المعاملة:</b> ${t.name||""}</p>
+          <p><b>المنشئ:</b> ${t.employee||""}</p>
+          <p><b>المرحلة الحالية:</b> ${stage}</p>
+          <p><b>الحالة:</b> ${t.status}</p>
+          <p><b>الاستحقاق:</b> ${t.deadline || "—"}</p>
+          <p><b>الأولوية:</b> ${t.priority==='high'?'عالية':'عادية'}</p>
+          <p><b>المبلغ:</b> ${t.amount!=null ? (t.amount+' ر.س') : '—'}</p>
+        </div>`;
+      await htmlToPDF(area, `task_${Date.now()}.pdf`);
+    }
+    async function htmlToPDF(element, filename){
+      const { jsPDF } = window.jspdf;
+      const canvas = await html2canvas(element, {scale:2});
+      const imgData = canvas.toDataURL('image/png');
+      const pdf = new jsPDF('p','pt','a4');
+      const pageWidth = pdf.internal.pageSize.getWidth();
+      const pageHeight = pdf.internal.pageSize.getHeight();
+      const imgWidth = pageWidth - 40;
+      const imgHeight = canvas.height * imgWidth / canvas.width;
+      if(imgHeight < pageHeight){
+        pdf.addImage(imgData,'PNG',20,20,imgWidth,imgHeight);
+      }else{
+        let heightLeft = imgHeight;
+        const ratio = imgWidth / canvas.width;
+        const pageImgHeight = pageHeight - 40;
+        while (heightLeft > 0){
+          const pageCanvas = document.createElement('canvas');
+          const pageCtx = pageCanvas.getContext('2d');
+          pageCanvas.width = canvas.width;
+          pageCanvas.height = Math.min(canvas.height, Math.floor(pageImgHeight/ratio));
+          pageCtx.drawImage(canvas,0, Math.floor((imgHeight - heightLeft)/ratio), canvas.width, pageCanvas.height,0, 0, canvas.width, pageCanvas.height);
+          const pageData = pageCanvas.toDataURL('image/png');
+          pdf.addImage(pageData,'PNG',20,20,imgWidth, pageCanvas.height*ratio);
+          heightLeft -= pageCanvas.height*ratio;
+          if(heightLeft > 0) pdf.addPage();
+        }
+      }
+      pdf.save(filename);
+    }
+
+    // Realtime للاشتراك بالتغييرات
+    function setupRealtime(){
+      supabase.channel('realtime-tasks')
+        .on('postgres_changes', { event:'*', schema:'public', table:'tasks' }, payload => loadTasks())
+        .subscribe();
+      supabase.channel('realtime-comments')
+        .on('postgres_changes', { event:'*', schema:'public', table:'comments' }, payload => {
+          if(currentTaskId) loadComments(currentTaskId);
+        })
+        .subscribe();
+    }
+
+    window.addEventListener('click', (e)=>{
+      const tm = document.getElementById('taskModal');
+      if(e.target === tm) closeModal();
+    });
+
+    async function start(){
+      const ok = await requireLogin();
+      if(!ok) return;
+      refreshAddCard();
+      setupRealtime();
+      await loadTasks();
+    }
+    document.addEventListener('DOMContentLoaded', start);
+  </script>
+</head>
+<body>
+  <header>
+    <h1>📊 لوحة متابعة المعاملات (مركزية)</h1>
+    <div class="user">
+      <span id="userBadge">—</span>
+      <button class="btn" onclick="logout()">تسجيل الخروج</button>
+    </div>
+  </header>
+
+  <div class="container">
+    <!-- إضافة معاملة: يظهر فقط للموظف -->
+    <div id="addCard" class="card" style="display:none;">
+      <h3>➕ إضافة معاملة جديدة</h3>
+      <div class="row" style="grid-template-columns:repeat(3,1fr)">
+        <input id="taskName" type="text" placeholder="اسم المعاملة">
+        <input id="taskDeadline" type="date" placeholder="تاريخ الاستحقاق">
+        <select id="taskPriority"><option value="normal">أولوية عادية</option><option value="high">أولوية عالية</option></select>
+        <input id="taskAmount" type="number" min="0" step="0.01" placeholder="مبلغ (اختياري)">
+        <input id="taskFile" type="file" class="file" accept=".pdf,.doc,.docx,.jpg,.png">
+        <button class="btn-primary" onclick="addTask()">حفظ المعاملة</button>
+      </div>
+    </div>
+
+    <!-- أدوات -->
+    <div class="card">
+      <div class="toolbar">
+        <input id="searchInput" type="text" placeholder="🔍 ابحث بالاسم أو الموظف..." onkeyup="renderTasks()">
+        <select id="filterStatus" onchange="renderTasks()">
+          <option value="">كل الحالات</option>
+          <option value="جديدة">جديدة</option>
+          <option value="تحت المراجعة">تحت المراجعة</option>
+          <option value="تم السداد">تم السداد</option>
+        </select>
+        <select id="filterAssignee" onchange="renderTasks()">
+          <option value="">كل التحويلات</option>
+          <option value="manager">عند المدير</option>
+          <option value="finance">عند المالية</option>
+        </select>
+        <select id="filterEmployee" onchange="renderTasks()">
+          <option value="">كل الموظفين</option>
+        </select>
+        <input id="filterFrom" type="date" onchange="renderTasks()">
+        <input id="filterTo" type="date" onchange="renderTasks()">
+        <button class="btn-primary" onclick="exportAllToPDF()">📄 تصدير PDF (الكل)</button>
+      </div>
+      <div class="foot-note">التحديثات تظهر تلقائيًا للجميع.</div>
+    </div>
+
+    <!-- جدول -->
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>المعاملة</th>
+            <th>المنشئ (الموظف)</th>
+            <th>المرحلة الحالية</th>
+            <th>الحالة</th>
+            <th>الاستحقاق</th>
+            <th>مرفق</th>
+            <th>إجراءات</th>
+          </tr>
+        </thead>
+        <tbody id="taskTable"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Modal تفاصيل المعاملة -->
+  <div id="taskModal" class="modal">
+    <div class="content">
+      <div class="head"><h3 id="modalTaskTitle">—</h3></div>
+      <div class="body">
+        <div class="row">
+          <div><b>المنشئ:</b> <span id="modalEmployee">—</span></div>
+          <div><b>الحالة:</b> <span id="modalStatus" class="pill st-new">—</span></div>
+          <div><b>الاستحقاق:</b> <span id="modalDeadline">—</span></div>
+          <div><b>المرحلة الحالية:</b> <span id="modalStage">—</span></div>
+          <div><b>المبلغ:</b> <span id="modalAmount">—</span></div>
+          <div><b>الأولوية:</b> <span id="modalPriority">—</span></div>
+        </div>
+        <div style="margin-top:8px;"><b>المرفق:</b> <span id="modalFile">—</span></div>
+
+        <div id="editBox" class="card" style="display:none; margin-top:10px;">
+          <h4>✏️ تعديل المعاملة</h4>
+          <div class="row">
+            <input id="editName" type="text" placeholder="اسم المعاملة">
+            <input id="editDeadline" type="date">
+            <select id="editPriority"><option value="normal">أولوية عادية</option><option value="high">أولوية عالية</option></select>
+            <input id="editAmount" type="number" min="0" step="0.01" placeholder="مبلغ">
+            <input id="editFile" type="file" class="file" accept=".pdf,.doc,.docx,.jpg,.png">
+            <button class="btn-primary" onclick="saveEdit()">💾 حفظ التعديل</button>
+          </div>
+        </div>
+
+        <div class="row" style="grid-template-columns:1fr"><hr></div>
+
+        <h4>💬 الردود</h4>
+        <div id="modalComments" class="comments"></div>
+        <div class="row" style="grid-template-columns:1fr">
+          <textarea id="modalCommentInput" placeholder="اكتب ردك..." style="width:100%;height:64px;padding:10px;border:1px solid #ddd;border-radius:10px;resize:none"></textarea>
+          <input id="modalCommentFile" type="file" accept=".pdf,.doc,.docx,.jpg,.png">
+          <div>
+            <button class="btn-outline" onclick="saveComment()">➕ إضافة رد</button>
+            <button class="btn-outline" onclick="exportSingleToPDF()">📄 تصدير PDF (هذه المعاملة)</button>
+          </div>
+        </div>
+
+        <div class="row" style="grid-template-columns:auto auto auto; gap:8px; margin-top:10px;">
+          <button id="btnToggleEdit" class="btn-outline" onclick="toggleEdit()" style="display:none;">✏️ تعديل بيانات المعاملة</button>
+          <button id="btnForward" class="btn-warning" onclick="forwardToFinance()" style="display:none;">📤 إرسال إلى المالية</button>
+          <div id="financeActions" style="display:none;display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn-warning" onclick="updateFinanceStatus('تحت المراجعة')">🟡 تحت المراجعة</button>
+            <button class="btn-success" onclick="updateFinanceStatus('تم السداد')">🟢 تم السداد</button>
+          </div>
+          <button class="btn-outline" onclick="closeModal()">إغلاق</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- مساحة مخفية لتجهيز PDF -->
+  <div id="pdfArea" style="position:fixed;left:-9999px;top:-9999px;background:#fff;padding:16px;width:800px"></div>
+</body>
+</html>
